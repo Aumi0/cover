@@ -20,11 +20,43 @@
     }
     .container {
       background: #fff;
-      max-width: 600px;
+      max-width: 1180px;
       width: 100%;
       padding: 25px 30px;
       border-radius: 10px;
       box-shadow: 0 4px 15px rgba(0,0,0,0.08);
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(320px, 420px) minmax(420px, 1fr);
+      gap: 24px;
+      align-items: start;
+    }
+    .preview-pane {
+      position: sticky;
+      top: 20px;
+      min-width: 0;
+    }
+    .preview-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 34px;
+      margin-bottom: 8px;
+    }
+    .preview-header strong {
+      color: #7a2e38;
+    }
+    #previewStatus {
+      font-size: 12px;
+      color: #666;
+    }
+    #previewFrame {
+      width: 100%;
+      height: 760px;
+      border: 1px solid #ddd;
+      border-radius: 6px;
+      background: #e8e8e8;
     }
     h2 {
       margin-top: 0;
@@ -48,6 +80,13 @@
       border-radius: 6px;
       font-size: 14px;
       box-sizing: border-box;
+    }
+    @media (max-width: 900px) {
+      body { padding: 10px; }
+      .container { padding: 18px; }
+      .layout { grid-template-columns: 1fr; }
+      .preview-pane { position: static; }
+      #previewFrame { height: 650px; }
     }
     .section-title {
       font-weight: bold;
@@ -84,6 +123,8 @@
 <div class="container">
   <h2>KYAU Cover Page Generator</h2>
 
+  <div class="layout">
+  <div class="form-pane">
   <div class="form-group">
     <label>Cover Heading</label>
     <input type="text" id="assignmentNo" value="Assignment-02">
@@ -144,12 +185,27 @@
 
   <button id="generateBtn" disabled>Generate &amp; Download PDF</button>
   <div id="status">Initializing compiler...</div>
+  </div>
+
+  <div class="preview-pane">
+    <div class="preview-header">
+      <strong>Live Preview</strong>
+      <span id="previewStatus">Waiting for compiler...</span>
+    </div>
+    <iframe id="previewFrame" title="Cover page PDF preview"></iframe>
+  </div>
+  </div>
 </div>
 
 <script>
   const statusEl = document.getElementById('status');
   const btn = document.getElementById('generateBtn');
+  const previewFrame = document.getElementById('previewFrame');
+  const previewStatus = document.getElementById('previewStatus');
   let typst = null;
+  let previewUrl = null;
+  let previewTimer = null;
+  let previewRequest = 0;
 
   // The bundle is loaded as an ES module (deferred), so wait until it defines window.$typst
   function waitForTypst(timeoutMs = 20000) {
@@ -199,6 +255,7 @@
 
       statusEl.innerText = "Ready to generate!";
       btn.disabled = false;
+      schedulePreview(300);
     } catch (err) {
       console.error(err);
       statusEl.innerText = "Failed to load compiler engine: " + err.message;
@@ -212,48 +269,37 @@
     return String(str).replace(/([\\#$*_`@<>\[\]~\/"'=-])/g, '\\$1');
   }
 
-  btn.addEventListener('click', async () => {
-    if (!typst) return;
-
-    btn.disabled = true;
-    statusEl.innerText = "Fetching logo and compiling PDF...";
-    let stage = 'start';
-
+  async function loadLogo() {
     try {
-      stage = 'loading image.png';
-      // 1. Load logo into Typst's virtual file system (needs a local web server, not file://)
-      let hasLogo = false;
-      try {
-        const imgRes = await fetch('image.png');
-        if (!imgRes.ok) throw new Error('image.png not found');
-        const imgBuffer = new Uint8Array(await imgRes.arrayBuffer());
-        await typst.mapShadow('/image.png', imgBuffer);
-        hasLogo = true;
-      } catch (e) {
-        console.warn('Logo skipped:', e);
-      }
+      const imgRes = await fetch('image.png');
+      if (!imgRes.ok) throw new Error('image.png not found');
+      const imgBuffer = new Uint8Array(await imgRes.arrayBuffer());
+      await typst.mapShadow('/image.png', imgBuffer);
+      return true;
+    } catch (e) {
+      console.warn('Logo skipped:', e);
+      return false;
+    }
+  }
 
-      // 2. Read form values (escaped)
-      const v = id => esc(document.getElementById(id).value);
-      const assignmentNo   = v('assignmentNo');
-      const courseCode     = v('courseCode');
-      const courseTitle    = v('courseTitle');
-      const labelTitle     = v('labelTitle');
-      const topicName      = v('topicName');
-      const submissionDate = v('submissionDate');
-      const studentName    = v('studentName');
-      const studentId      = v('studentId');
-      const teacherName    = v('teacherName');
-      const teacherDesig   = v('teacherDesig');
-      let pdfName = document.getElementById('pdfName').value.trim() || 'Cover_Page.pdf';
-      if (!pdfName.toLowerCase().endsWith('.pdf')) pdfName += '.pdf';
+  function buildTypstContent(hasLogo) {
+    const v = id => esc(document.getElementById(id).value);
+    const assignmentNo = v('assignmentNo');
+    const courseCode = v('courseCode');
+    const courseTitle = v('courseTitle');
+    const labelTitle = v('labelTitle');
+    const topicName = v('topicName');
+    const submissionDate = v('submissionDate');
+    const studentName = v('studentName');
+    const studentId = v('studentId');
+    const teacherName = v('teacherName');
+    const teacherDesig = v('teacherDesig');
 
-      // 3. Typst source
-      const logo = hasLogo
-        ? `#align(center)[#image("/image.png", width: 4cm)]`
-        : '';
+    const logo = hasLogo
+      ? `#align(center)[#image("/image.png", width: 4cm)]`
+      : '';
 
-      const typstContent = `
+    return `
 #set page(paper: "a4")
 ${logo}
 
@@ -320,16 +366,56 @@ ${logo}
     Dept. of CSE \\
     Khwaja Yunus Ali University
   ]
-)
-`;
+)`;
+  }
 
-      stage = 'compiling (downloads fonts on first use)';
-      // 4. Compile straight to PDF bytes
-      // Put main.typ in the same virtual project root as image.png (mainContent uses a temp path outside it)
-      await typst.addSource('/main.typ', typstContent);
-      const pdfBytes = await typst.pdf({ mainFilePath: '/main.typ' });
+  async function compilePdf() {
+    const hasLogo = await loadLogo();
+    await typst.addSource('/main.typ', buildTypstContent(hasLogo));
+    return typst.pdf({ mainFilePath: '/main.typ' });
+  }
 
-      // 5. Download
+  function schedulePreview(delay = 650) {
+    if (!typst) return;
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(updatePreview, delay);
+  }
+
+  async function updatePreview() {
+    if (!typst) return;
+    const request = ++previewRequest;
+    previewStatus.innerText = 'Updating...';
+    try {
+      const pdfBytes = await compilePdf();
+      if (request !== previewRequest) return;
+      const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+      const nextUrl = URL.createObjectURL(blob);
+      previewFrame.src = nextUrl;
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = nextUrl;
+      previewStatus.innerText = 'Preview updated';
+    } catch (err) {
+      if (request !== previewRequest) return;
+      console.error(err);
+      previewStatus.innerText = 'Preview error: ' + (err && err.message ? err.message : err);
+    }
+  }
+
+  document.querySelectorAll('.form-pane input, .form-pane select').forEach(input => {
+    input.addEventListener('input', () => schedulePreview());
+    input.addEventListener('change', () => schedulePreview());
+  });
+
+  btn.addEventListener('click', async () => {
+    if (!typst) return;
+
+    btn.disabled = true;
+    statusEl.innerText = "Fetching logo and compiling PDF...";
+
+    try {
+      let pdfName = document.getElementById('pdfName').value.trim() || 'Cover_Page.pdf';
+      if (!pdfName.toLowerCase().endsWith('.pdf')) pdfName += '.pdf';
+      const pdfBytes = await compilePdf();
       const blob = new Blob([pdfBytes], { type: 'application/pdf' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -340,12 +426,10 @@ ${logo}
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
 
-      statusEl.innerText = hasLogo
-        ? "PDF generated successfully!"
-        : "PDF generated (logo skipped: image.png not found).";
+      statusEl.innerText = "PDF generated successfully!";
     } catch (err) {
       console.error(err);
-      statusEl.innerText = "Error while " + stage + ": " + (err && err.message ? err.message : err);
+      statusEl.innerText = "Error while generating PDF: " + (err && err.message ? err.message : err);
     } finally {
       btn.disabled = false;
     }
